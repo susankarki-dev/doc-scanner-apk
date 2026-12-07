@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DocScanner</string>
+    <string name="search_hint">Search documents or OCR text…</string>
+    <string name="all_docs">All Docs</string>
+    <string name="uncategorized">Uncategorized</string>
+    <string name="new_folder">New Folder</string>
+    <string name="no_docs_title">No scanned documents yet</string>
+    <string name="no_docs_subtitle">Tap the camera button to scan a document, ID card, or book page, or import from gallery.</string>
+    <string name="mode_single">Single</string>
+    <string name="mode_batch">Batch</string>
+    <string name="mode_id_card">ID Card</string>
+    <string name="mode_book">Book</string>
+    <string name="mode_qr">QR Code</string>
+    <string name="filter_original">Original</string>
+    <string name="filter_lighten">Lighten</string>
+    <string name="filter_magic">Magic Color</string>
+    <string name="filter_gray">Grayscale</string>
+    <string name="filter_bw">B&amp;W</string>
+</resources>
