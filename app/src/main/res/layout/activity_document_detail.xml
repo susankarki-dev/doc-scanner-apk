@@ -40,10 +40,22 @@
                 android:textStyle="bold" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnEditDoc"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="Edit"
+                android:textColor="@color/brand_primary" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnOcr"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
                 android:text="OCR"
                 android:textColor="@color/brand_primary" />
 
@@ -52,6 +64,8 @@
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
                 android:text="PDF"
                 android:textColor="@color/brand_primary" />
         </LinearLayout>
@@ -71,15 +85,18 @@
             android:paddingBottom="96dp" />
     </LinearLayout>
 
-    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/fabAddPage"
         android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_height="48dp"
         android:layout_gravity="bottom|end"
         android:layout_margin="20dp"
+        android:elevation="0dp"
+        android:stateListAnimator="@null"
         android:text="Add Page"
         android:textColor="@color/brand_on_primary"
         app:backgroundTint="@color/brand_primary"
+        app:cornerRadius="12dp"
         app:icon="@android:drawable/ic_menu_camera"
         app:iconTint="@color/brand_on_primary" />
 

@@ -32,13 +32,11 @@
         <activity
             android:name=".ui.CropActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
             android:theme="@style/Theme.DocScanner.DarkEditor" />
 
         <activity
             android:name=".ui.EditorActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
             android:theme="@style/Theme.DocScanner.DarkEditor" />
 
         <activity

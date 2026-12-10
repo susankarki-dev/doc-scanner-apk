@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -24,6 +23,7 @@ import com.local.docscanner.DocScannerApp
 import com.local.docscanner.data.DocumentEntity
 import com.local.docscanner.data.PageEntity
 import com.local.docscanner.databinding.ActivityDocumentDetailBinding
+import com.local.docscanner.export.DeviceSaveHelper
 import com.local.docscanner.export.OcrEngine
 import com.local.docscanner.export.PdfExporter
 import com.local.docscanner.export.PdfPageSize
@@ -64,6 +64,7 @@ class DocumentDetailActivity : AppCompatActivity() {
 
         binding.btnBack.setOnClickListener { finish() }
         binding.tvDocTitle.setOnClickListener { currentDoc?.let { promptRename(it) } }
+        binding.btnEditDoc.setOnClickListener { launchWholeDocumentEdit() }
         binding.btnOcr.setOnClickListener { runOcrAndShow() }
         binding.btnPdf.setOnClickListener { showPdfExportDialog() }
 
@@ -87,6 +88,14 @@ class DocumentDetailActivity : AppCompatActivity() {
                 adapter.submitList(pages)
             }
         }
+    }
+
+    private fun launchWholeDocumentEdit() {
+        if (currentPages.isEmpty()) return
+        startActivity(
+            Intent(this, EditorActivity::class.java)
+                .putExtra(EditorActivity.EXTRA_EDIT_DOC_ID, docId)
+        )
     }
 
     private fun promptRename(doc: DocumentEntity) {
@@ -119,7 +128,7 @@ class DocumentDetailActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setView(iv)
-            .setPositiveButton("Edit / Re-crop") { _, _ -> launchPageEdit(page) }
+            .setPositiveButton("Re-crop Page") { _, _ -> launchPageEdit(page) }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -127,18 +136,20 @@ class DocumentDetailActivity : AppCompatActivity() {
     private fun showPageMenu(page: PageEntity, anchor: View) {
         val idx = currentPages.indexOfFirst { it.id == page.id }
         PopupMenu(this, anchor).apply {
-            menu.add(0, 1, 0, "Edit / Re-crop")
+            menu.add(0, 1, 0, "Re-crop / Edit Page")
             if (idx > 0) menu.add(0, 2, 1, "Move Left")
             if (idx in 0 until currentPages.lastIndex) menu.add(0, 3, 2, "Move Right")
-            menu.add(0, 4, 3, "Share JPG")
-            menu.add(0, 5, 4, "Delete Page")
+            menu.add(0, 4, 3, "Save JPG to Downloads")
+            menu.add(0, 5, 4, "Share JPG")
+            menu.add(0, 6, 5, "Delete Page")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> launchPageEdit(page)
                     2 -> swapPages(idx, idx - 1)
                     3 -> swapPages(idx, idx + 1)
-                    4 -> shareSingleJpg(page)
-                    5 -> deletePage(page)
+                    4 -> saveSingleJpg(page, idx + 1)
+                    5 -> shareSingleJpg(page)
+                    6 -> deletePage(page)
                 }
                 true
             }
@@ -191,6 +202,23 @@ class DocumentDetailActivity : AppCompatActivity() {
                     )
                 )
             }
+        }
+    }
+
+    private fun saveSingleJpg(page: PageEntity, pageNumber: Int) {
+        val file = File(page.processedPath)
+        if (!file.exists()) return
+        val safeName = (currentDoc?.title ?: "scan").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val displayName = "${safeName}_p${pageNumber}.jpg"
+        lifecycleScope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                DeviceSaveHelper.saveToDownloads(this@DocumentDetailActivity, file, displayName, "image/jpeg")
+            }
+            Toast.makeText(
+                this@DocumentDetailActivity,
+                if (uri != null) "Saved to Downloads/DocScanner/$displayName" else "Save failed",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -307,47 +335,79 @@ class DocumentDetailActivity : AppCompatActivity() {
         })
         container.addView(qualGroup)
 
-        val cbSearchable = CheckBox(this).apply {
-            text = "Make Searchable PDF (embed OCR text)"
-            isChecked = false
+        fun selectedOptions(): Pair<PdfPageSize, PdfQuality> {
+            val sizeIdx = (sizeGroup.checkedRadioButtonId - 100).coerceIn(0, PdfPageSize.entries.lastIndex)
+            val qualIdx = (qualGroup.checkedRadioButtonId - 200).coerceIn(0, PdfQuality.entries.lastIndex)
+            return PdfPageSize.entries[sizeIdx] to PdfQuality.entries[qualIdx]
         }
-        container.addView(cbSearchable)
 
         AlertDialog.Builder(this)
             .setTitle("Export PDF")
             .setView(container)
-            .setPositiveButton("Export & Share") { _, _ ->
-                val sizeIdx = (sizeGroup.checkedRadioButtonId - 100).coerceIn(0, PdfPageSize.entries.lastIndex)
-                val qualIdx = (qualGroup.checkedRadioButtonId - 200).coerceIn(0, PdfQuality.entries.lastIndex)
-                exportAndSharePdf(
-                    PdfPageSize.entries[sizeIdx],
-                    PdfQuality.entries[qualIdx],
-                    cbSearchable.isChecked
-                )
+            .setPositiveButton("Save to Device") { _, _ ->
+                val (sz, q) = selectedOptions()
+                exportPdf(sz, q, saveToDevice = true)
+            }
+            .setNeutralButton("Share") { _, _ ->
+                val (sz, q) = selectedOptions()
+                exportPdf(sz, q, saveToDevice = false)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun exportAndSharePdf(size: PdfPageSize, quality: PdfQuality, searchable: Boolean) {
+    private fun exportPdf(size: PdfPageSize, quality: PdfQuality, saveToDevice: Boolean) {
         Toast.makeText(this, "Generating PDF…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
+            val safeName = (currentDoc?.title ?: "scan").replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val outFile = withContext(Dispatchers.IO) {
-                val safeName = (currentDoc?.title ?: "scan").replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val target = File(app.storage.exportsDir, "${safeName}.pdf")
-                PdfExporter.exportPdf(currentPages, app.storage, dao, target, size, quality, searchable)
+                PdfExporter.exportPdf(currentPages, app.storage, target, size, quality)
             }
-            val uri = FileProvider.getUriForFile(this@DocumentDetailActivity, "${packageName}.fileprovider", outFile)
-            startActivity(
-                Intent.createChooser(
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "application/pdf"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                    "Share PDF"
+            if (saveToDevice) {
+                val savedUri = withContext(Dispatchers.IO) {
+                    DeviceSaveHelper.saveToDownloads(
+                        this@DocumentDetailActivity,
+                        outFile,
+                        "${safeName}.pdf",
+                        "application/pdf"
+                    )
+                }
+                if (savedUri != null) {
+                    AlertDialog.Builder(this@DocumentDetailActivity)
+                        .setTitle("PDF Saved")
+                        .setMessage("Saved to Downloads/DocScanner/${safeName}.pdf")
+                        .setPositiveButton("Open") { _, _ ->
+                            val openUri = FileProvider.getUriForFile(
+                                this@DocumentDetailActivity,
+                                "${packageName}.fileprovider",
+                                outFile
+                            )
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(openUri, "application/pdf")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            )
+                        }
+                        .setNegativeButton("Done", null)
+                        .show()
+                } else {
+                    Toast.makeText(this@DocumentDetailActivity, "Save failed", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val uri = FileProvider.getUriForFile(this@DocumentDetailActivity, "${packageName}.fileprovider", outFile)
+                startActivity(
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        },
+                        "Share PDF"
+                    )
                 )
-            )
+            }
         }
     }
 

@@ -2,9 +2,11 @@ package com.local.docscanner.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.widget.SeekBar
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.chip.Chip
@@ -34,16 +36,18 @@ class EditorActivity : AppCompatActivity() {
     private val dao by lazy { app.database.scanDao() }
     private val visionDispatcher = Dispatchers.Default.limitedParallelism(2)
 
-    private lateinit var imagePaths: ArrayList<String>
-    private lateinit var quads: List<NormalizedQuad>
-    private lateinit var rotations: IntArray
-    private lateinit var filters: Array<ScanFilter>
-    private lateinit var brightnessValues: IntArray
-    private lateinit var contrastValues: FloatArray
+    private var imagePaths: ArrayList<String> = arrayListOf()
+    private var quads: MutableList<NormalizedQuad> = mutableListOf()
+    private var rotations: IntArray = intArrayOf()
+    private var filters: Array<ScanFilter> = emptyArray()
+    private var brightnessValues: IntArray = intArrayOf()
+    private var contrastValues: FloatArray = floatArrayOf()
+    private var existingPages: List<PageEntity> = emptyList()
 
     private var scanMode: ScanMode = ScanMode.SINGLE
     private var docId: Long = -1L
     private var editPageId: Long = -1L
+    private var editDocId: Long = -1L
 
     private var currentIndex = 0
     private var warpedProxyBitmap: Bitmap? = null
@@ -55,32 +59,11 @@ class EditorActivity : AppCompatActivity() {
         binding = ActivityEditorBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        imagePaths = intent.getStringArrayListExtra(CropActivity.EXTRA_IMAGE_PATHS) ?: arrayListOf()
-        if (imagePaths.isEmpty()) {
-            finish()
-            return
-        }
-        val quadCsvs = intent.getStringArrayListExtra(CropActivity.EXTRA_QUADS_CSV) ?: arrayListOf()
-        quads = imagePaths.indices.map { idx ->
-            NormalizedQuad.fromCsv(quadCsvs.getOrNull(idx).orEmpty())
-        }
-        rotations = intent.getIntArrayExtra(CropActivity.EXTRA_ROTATIONS) ?: IntArray(imagePaths.size)
-        scanMode = intent.getStringExtra(CropActivity.EXTRA_SCAN_MODE)?.let {
-            runCatching { ScanMode.valueOf(it) }.getOrNull()
-        } ?: ScanMode.SINGLE
+        editDocId = intent.getLongExtra(EXTRA_EDIT_DOC_ID, -1L)
         docId = intent.getLongExtra(CameraActivity.EXTRA_DOC_ID, -1L)
         editPageId = intent.getLongExtra(CropActivity.EXTRA_EDIT_PAGE_ID, -1L)
 
-        filters = Array(imagePaths.size) { ScanFilter.MAGIC_COLOR }
-        brightnessValues = IntArray(imagePaths.size) { 0 }
-        contrastValues = FloatArray(imagePaths.size) { 1.0f }
-
         binding.btnBack.setOnClickListener { finish() }
-
-        if (imagePaths.size > 1) {
-            binding.pageNavBar.visibility = View.VISIBLE
-            binding.btnApplyAll.visibility = View.VISIBLE
-        }
 
         binding.btnPrevPage.setOnClickListener {
             if (currentIndex > 0) {
@@ -95,6 +78,7 @@ class EditorActivity : AppCompatActivity() {
             }
         }
         binding.btnApplyAll.setOnClickListener {
+            if (filters.isEmpty()) return@setOnClickListener
             val f = filters[currentIndex]
             val b = brightnessValues[currentIndex]
             val c = contrastValues[currentIndex]
@@ -103,13 +87,91 @@ class EditorActivity : AppCompatActivity() {
                 brightnessValues[i] = b
                 contrastValues[i] = c
             }
+            Toast.makeText(this, "Applied to all ${imagePaths.size} pages", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnToggleAdjust.setOnClickListener {
+            val showing = binding.adjustPanel.visibility == View.VISIBLE
+            binding.adjustPanel.visibility = if (showing) View.GONE else View.VISIBLE
+            binding.btnToggleAdjust.setTextColor(
+                if (showing) Color.parseColor("#CBD5E1") else Color.parseColor("#14B8A6")
+            )
+        }
+
+        binding.btnRotateLeft.setOnClickListener {
+            if (rotations.isEmpty()) return@setOnClickListener
+            rotations[currentIndex] = (rotations[currentIndex] + 270) % 360
+            loadWarpedProxyAndPreview()
+        }
+
+        binding.btnRotateRight.setOnClickListener {
+            if (rotations.isEmpty()) return@setOnClickListener
+            rotations[currentIndex] = (rotations[currentIndex] + 90) % 360
+            loadWarpedProxyAndPreview()
         }
 
         setupFilterChips()
         setupSliders()
         binding.btnSave.setOnClickListener { saveAllAndFinish() }
 
+        if (editDocId > 0) {
+            loadSavedDocumentForEdit(editDocId)
+        } else {
+            initFromIntentExtras()
+        }
+    }
+
+    private fun initFromIntentExtras() {
+        imagePaths = intent.getStringArrayListExtra(CropActivity.EXTRA_IMAGE_PATHS) ?: arrayListOf()
+        if (imagePaths.isEmpty()) {
+            finish()
+            return
+        }
+        val quadCsvs = intent.getStringArrayListExtra(CropActivity.EXTRA_QUADS_CSV) ?: arrayListOf()
+        quads = imagePaths.indices.map { idx ->
+            NormalizedQuad.fromCsv(quadCsvs.getOrNull(idx).orEmpty())
+        }.toMutableList()
+        rotations = intent.getIntArrayExtra(CropActivity.EXTRA_ROTATIONS) ?: IntArray(imagePaths.size)
+        scanMode = intent.getStringExtra(CropActivity.EXTRA_SCAN_MODE)?.let {
+            runCatching { ScanMode.valueOf(it) }.getOrNull()
+        } ?: ScanMode.SINGLE
+
+        filters = Array(imagePaths.size) { ScanFilter.MAGIC_COLOR }
+        brightnessValues = IntArray(imagePaths.size) { 0 }
+        contrastValues = FloatArray(imagePaths.size) { 1.0f }
+
+        if (imagePaths.size > 1) {
+            binding.pageNavBar.visibility = View.VISIBLE
+            binding.btnApplyAll.visibility = View.VISIBLE
+        }
         loadWarpedProxyAndPreview()
+    }
+
+    private fun loadSavedDocumentForEdit(targetDocId: Long) {
+        binding.progressBar.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val pages = withContext(Dispatchers.IO) { dao.getPages(targetDocId) }
+            if (pages.isEmpty()) {
+                finish()
+                return@launch
+            }
+            existingPages = pages
+            imagePaths = ArrayList(pages.map { it.originalPath })
+            quads = pages.map { NormalizedQuad.fromCsv(it.cornersCsv) }.toMutableList()
+            rotations = pages.map { it.rotationDeg }.toIntArray()
+            filters = pages.map {
+                runCatching { ScanFilter.valueOf(it.filterName) }.getOrDefault(ScanFilter.MAGIC_COLOR)
+            }.toTypedArray()
+            brightnessValues = pages.map { it.brightness }.toIntArray()
+            contrastValues = pages.map { it.contrast }.toFloatArray()
+
+            binding.tvEditorTitle.text = "Edit Document"
+            if (pages.size > 1) {
+                binding.pageNavBar.visibility = View.VISIBLE
+                binding.btnApplyAll.visibility = View.VISIBLE
+            }
+            loadWarpedProxyAndPreview()
+        }
     }
 
     private fun setupFilterChips() {
@@ -118,10 +180,12 @@ class EditorActivity : AppCompatActivity() {
             val chip = Chip(this).apply {
                 text = filter.label
                 isCheckable = true
-                isChecked = filter == this@EditorActivity.filters[currentIndex]
+                isChecked = filter == ScanFilter.MAGIC_COLOR
                 setOnClickListener {
-                    this@EditorActivity.filters[currentIndex] = filter
-                    renderFilterPreview()
+                    if (this@EditorActivity.filters.isNotEmpty()) {
+                        this@EditorActivity.filters[currentIndex] = filter
+                        renderFilterPreview()
+                    }
                 }
             }
             group.addView(chip)
@@ -129,12 +193,13 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun syncControlsToCurrentPage() {
+        if (filters.isEmpty()) return
         val f = filters[currentIndex]
         for (i in 0 until binding.chipGroupFilters.childCount) {
             val chip = binding.chipGroupFilters.getChildAt(i) as? Chip
             chip?.isChecked = chip?.text == f.label
         }
-        binding.seekBrightness.progress = brightnessValues[currentIndex] + 50
+        binding.seekBrightness.progress = (brightnessValues[currentIndex] + 50).coerceIn(0, 100)
         binding.seekContrast.progress = ((contrastValues[currentIndex] - 0.5f) * 100f).toInt().coerceIn(0, 100)
         binding.tvPageCounter.text = "${currentIndex + 1} / ${imagePaths.size}"
     }
@@ -142,7 +207,7 @@ class EditorActivity : AppCompatActivity() {
     private fun setupSliders() {
         val listener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
+                if (!fromUser || brightnessValues.isEmpty()) return
                 brightnessValues[currentIndex] = binding.seekBrightness.progress - 50
                 contrastValues[currentIndex] = 0.5f + binding.seekContrast.progress / 100f
                 renderFilterPreview()
@@ -161,7 +226,7 @@ class EditorActivity : AppCompatActivity() {
         val idx = currentIndex
         lifecycleScope.launch {
             val proxy = withContext(visionDispatcher) {
-                val raw = app.storage.decodeSampledBitmap(imagePaths[idx], 1600) ?: return@withContext null
+                val raw = app.storage.decodeSampledBitmap(imagePaths[idx], 1500) ?: return@withContext null
                 try {
                     VisionEngine.warpPerspective(raw, quads[idx], rotations[idx])
                 } finally {
@@ -199,6 +264,34 @@ class EditorActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val targetDocId = withContext(visionDispatcher) {
+                if (editDocId > 0 && existingPages.isNotEmpty()) {
+                    existingPages.forEachIndexed { idx, existing ->
+                        val procBmp = processFullPage(idx) ?: return@forEachIndexed
+                        try {
+                            app.storage.saveJpeg(procBmp, File(existing.processedPath), 92)
+                            app.storage.saveThumbnail(procBmp, File(existing.thumbPath))
+                            dao.updatePage(
+                                existing.copy(
+                                    cornersCsv = quads[idx].toCsv(),
+                                    filterName = filters[idx].name,
+                                    rotationDeg = rotations[idx],
+                                    brightness = brightnessValues[idx],
+                                    contrast = contrastValues[idx],
+                                    ocrText = null,
+                                    ocrBoxesJson = null,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                        } finally {
+                            procBmp.recycle()
+                        }
+                    }
+                    dao.getDocument(editDocId)?.let { doc ->
+                        dao.updateDocument(doc.copy(updatedAt = System.currentTimeMillis()))
+                    }
+                    return@withContext editDocId
+                }
+
                 if (editPageId > 0) {
                     saveEditedPage(editPageId)
                     return@withContext docId
@@ -218,8 +311,8 @@ class EditorActivity : AppCompatActivity() {
                     )
                 }
 
-                val existingPages = dao.getPages(actualDocId)
-                var nextIndex = (existingPages.maxOfOrNull { it.pageIndex } ?: -1) + 1
+                val existingList = dao.getPages(actualDocId)
+                var nextIndex = (existingList.maxOfOrNull { it.pageIndex } ?: -1) + 1
                 val docDir = app.storage.docDir(actualDocId)
 
                 if (scanMode == ScanMode.ID_CARD && imagePaths.size == 2) {
@@ -275,7 +368,7 @@ class EditorActivity : AppCompatActivity() {
                 actualDocId
             }
 
-            if (editPageId <= 0 && docId <= 0 && targetDocId > 0) {
+            if (editDocId <= 0 && editPageId <= 0 && docId <= 0 && targetDocId > 0) {
                 startActivity(
                     Intent(this@EditorActivity, DocumentDetailActivity::class.java)
                         .putExtra(DocumentDetailActivity.EXTRA_DOC_ID, targetDocId)
@@ -362,5 +455,9 @@ class EditorActivity : AppCompatActivity() {
         super.onDestroy()
         warpedProxyBitmap?.recycle()
         displayedBitmap?.recycle()
+    }
+
+    companion object {
+        const val EXTRA_EDIT_DOC_ID = "extra_edit_doc_id"
     }
 }

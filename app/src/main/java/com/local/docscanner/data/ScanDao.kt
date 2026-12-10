@@ -18,6 +18,9 @@ interface ScanDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity): Long
 
+    @Query("UPDATE folders SET name = :name WHERE id = :folderId")
+    suspend fun renameFolder(folderId: Long, name: String)
+
     @Query("DELETE FROM folders WHERE id = :folderId")
     suspend fun deleteFolder(folderId: Long)
 

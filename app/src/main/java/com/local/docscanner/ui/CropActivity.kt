@@ -56,6 +56,11 @@ class CropActivity : AppCompatActivity() {
         binding.btnBack.setOnClickListener { finish() }
 
         binding.btnRotateLeft.setOnClickListener {
+            rotations[currentIndex] = (rotations[currentIndex] + 270) % 360
+            loadCurrentImage(autoDetect = false)
+        }
+
+        binding.btnRotateRight.setOnClickListener {
             rotations[currentIndex] = (rotations[currentIndex] + 90) % 360
             loadCurrentImage(autoDetect = false)
         }

@@ -1,12 +1,9 @@
 package com.local.docscanner.export
 
-import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import com.local.docscanner.data.PageEntity
-import com.local.docscanner.data.ScanDao
 import com.local.docscanner.data.ScanStorage
 import java.io.File
 import java.io.FileOutputStream
@@ -28,34 +25,15 @@ object PdfExporter {
     suspend fun exportPdf(
         pages: List<PageEntity>,
         storage: ScanStorage,
-        dao: ScanDao,
         outputFile: File,
         pageSize: PdfPageSize = PdfPageSize.A4,
-        quality: PdfQuality = PdfQuality.HIGH,
-        searchable: Boolean = false
+        quality: PdfQuality = PdfQuality.HIGH
     ): File {
         val pdfDocument = PdfDocument()
-        val textPaint = Paint().apply {
-            color = Color.TRANSPARENT
-            isAntiAlias = true
-        }
-
         try {
             pages.forEachIndexed { index, page ->
                 val bmp = storage.decodeSampledBitmap(page.processedPath, quality.maxLongEdge)
                     ?: return@forEachIndexed
-
-                var ocrLines: List<OcrLineBox> = emptyList()
-                if (searchable) {
-                    ocrLines = if (!page.ocrBoxesJson.isNullOrBlank()) {
-                        OcrPageResult.fromBoxesJson(page.ocrBoxesJson)
-                    } else {
-                        val res = OcrEngine.recognize(bmp)
-                        dao.updatePageOcr(page.id, res.fullText, res.toBoxesJson())
-                        res.lines
-                    }
-                }
-
                 try {
                     val (pw, ph) = if (pageSize == PdfPageSize.FIT) {
                         bmp.width to bmp.height
@@ -70,17 +48,6 @@ object PdfExporter {
 
                     val destRect = computeFitRect(bmp.width, bmp.height, pw, ph)
                     canvas.drawBitmap(bmp, null, destRect, null)
-
-                    if (searchable && ocrLines.isNotEmpty()) {
-                        for (line in ocrLines) {
-                            val left = destRect.left + line.left * destRect.width()
-                            val bottom = destRect.top + line.bottom * destRect.height()
-                            val boxH = (line.bottom - line.top) * destRect.height()
-                            textPaint.textSize = boxH.coerceAtLeast(4f)
-                            canvas.drawText(line.text, left, bottom, textPaint)
-                        }
-                    }
-
                     pdfDocument.finishPage(pdfPage)
                 } finally {
                     bmp.recycle()

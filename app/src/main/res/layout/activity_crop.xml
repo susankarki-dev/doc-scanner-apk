@@ -53,7 +53,7 @@
         android:background="@color/surface_dark_elevated"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
+        android:paddingHorizontal="8dp">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnRotateLeft"
@@ -61,7 +61,21 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Rotate 90°"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="Rotate Left"
+            android:textColor="@android:color/white"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRotateRight"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="Rotate Right"
             android:textColor="@android:color/white"
             android:textSize="12sp" />
 
@@ -71,7 +85,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Auto Detect"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="Auto"
             android:textColor="@android:color/white"
             android:textSize="12sp" />
 
@@ -81,6 +97,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
             android:text="No Crop"
             android:textColor="@android:color/white"
             android:textSize="12sp" />

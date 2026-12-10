@@ -23,6 +23,7 @@ import com.local.docscanner.R
 import com.local.docscanner.data.DocumentEntity
 import com.local.docscanner.data.FolderEntity
 import com.local.docscanner.databinding.ActivityMainBinding
+import com.local.docscanner.export.DeviceSaveHelper
 import com.local.docscanner.export.PdfExporter
 import com.local.docscanner.vision.ScanMode
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+enum class DocSortOrder {
+    NEWEST,
+    NAME_ASC,
+    MOST_PAGES
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainActivity : AppCompatActivity() {
 
@@ -42,8 +49,9 @@ class MainActivity : AppCompatActivity() {
     private val app by lazy { application as DocScannerApp }
     private val dao by lazy { app.database.scanDao() }
 
-    private val selectedFolderId = MutableStateFlow<Long?>(null) // null = All, -1 = Uncategorized
+    private val selectedFolderId = MutableStateFlow<Long?>(null)
     private val searchQuery = MutableStateFlow("")
+    private val sortOrder = MutableStateFlow(DocSortOrder.NEWEST)
     private var foldersCache: List<FolderEntity> = emptyList()
 
     private val adapter = DocumentsAdapter(
@@ -72,21 +80,14 @@ class MainActivity : AppCompatActivity() {
         binding.rvDocuments.layoutManager = LinearLayoutManager(this)
         binding.rvDocuments.adapter = adapter
 
-        binding.btnToggleView.setOnClickListener {
-            val toGrid = !adapter.isGrid
-            adapter.isGrid = toGrid
-            binding.rvDocuments.layoutManager = if (toGrid) {
-                GridLayoutManager(this, 2)
-            } else {
-                LinearLayoutManager(this)
-            }
-        }
-
+        binding.btnToggleView.setOnClickListener { showViewAndSortMenu(it) }
         binding.btnNewFolder.setOnClickListener { promptNewFolder() }
 
-        binding.fabScan.setOnClickListener {
-            startActivity(Intent(this, CameraActivity::class.java))
-        }
+        binding.fabScan.setOnClickListener { launchCamera(ScanMode.SINGLE) }
+        binding.btnQuickBatch.setOnClickListener { launchCamera(ScanMode.BATCH) }
+        binding.btnQuickId.setOnClickListener { launchCamera(ScanMode.ID_CARD) }
+        binding.btnQuickBook.setOnClickListener { launchCamera(ScanMode.BOOK) }
+        binding.btnQuickQr.setOnClickListener { launchCamera(ScanMode.QR) }
 
         binding.fabGallery.setOnClickListener {
             pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -108,12 +109,76 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            combine(selectedFolderId, searchQuery) { fId, q -> fId to q }
-                .flatMapLatest { (fId, q) -> dao.observeDocuments(fId, q) }
-                .collect { docs ->
-                    adapter.submitList(docs)
-                    binding.emptyState.visibility = if (docs.isEmpty()) View.VISIBLE else View.GONE
+            combine(selectedFolderId, searchQuery, sortOrder) { fId, q, sort ->
+                Triple(fId, q, sort)
+            }.flatMapLatest { (fId, q, sort) ->
+                dao.observeDocuments(fId, q).combine(MutableStateFlow(sort)) { docs, s ->
+                    when (s) {
+                        DocSortOrder.NEWEST -> docs.sortedByDescending { it.updatedAt }
+                        DocSortOrder.NAME_ASC -> docs.sortedBy { it.title.lowercase() }
+                        DocSortOrder.MOST_PAGES -> docs.sortedByDescending { it.pageCount }
+                    }
                 }
+            }.collect { docs ->
+                adapter.submitList(docs)
+                updateEmptyState(docs.isEmpty())
+            }
+        }
+    }
+
+    private fun launchCamera(mode: ScanMode) {
+        startActivity(
+            Intent(this, CameraActivity::class.java)
+                .putExtra(CameraActivity.EXTRA_INITIAL_MODE, mode.name)
+        )
+    }
+
+    private fun updateEmptyState(isEmpty: Boolean) {
+        if (!isEmpty) {
+            binding.emptyState.visibility = View.GONE
+            return
+        }
+        binding.emptyState.visibility = View.VISIBLE
+        val fId = selectedFolderId.value
+        val folderName = foldersCache.firstOrNull { it.id == fId }?.name
+        if (folderName != null) {
+            binding.tvEmptyTitle.text = "No documents in \"$folderName\""
+            binding.tvEmptySubtitle.text = "Move documents here from All Docs or scan a new one."
+        } else {
+            binding.tvEmptyTitle.text = getString(R.string.no_docs_title)
+            binding.tvEmptySubtitle.text = getString(R.string.no_docs_subtitle)
+        }
+    }
+
+    private fun showViewAndSortMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, 1, 0, if (adapter.isGrid) "Switch to List View" else "Switch to Grid View")
+            menu.add(0, 2, 1, "Sort: Newest")
+            menu.add(0, 3, 2, "Sort: Name (A–Z)")
+            menu.add(0, 4, 3, "Sort: Most Pages")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> {
+                        val toGrid = !adapter.isGrid
+                        adapter.isGrid = toGrid
+                        binding.rvDocuments.layoutManager = if (toGrid) {
+                            GridLayoutManager(this@MainActivity, 2)
+                        } else {
+                            LinearLayoutManager(this@MainActivity)
+                        }
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (toGrid) "Grid view" else "List view",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    2 -> sortOrder.value = DocSortOrder.NEWEST
+                    3 -> sortOrder.value = DocSortOrder.NAME_ASC
+                    4 -> sortOrder.value = DocSortOrder.MOST_PAGES
+                }
+                true
+            }
+            show()
         }
     }
 
@@ -121,19 +186,67 @@ class MainActivity : AppCompatActivity() {
         val group = binding.chipGroupFolders
         group.removeAllViews()
 
-        fun addChip(label: String, folderId: Long?) {
+        fun addChip(label: String, folderId: Long?, customFolder: FolderEntity? = null) {
             val chip = Chip(this).apply {
                 text = label
                 isCheckable = true
                 isChecked = selectedFolderId.value == folderId
-                setOnClickListener { selectedFolderId.value = folderId }
+                setOnClickListener {
+                    selectedFolderId.value = folderId
+                    updateEmptyState(adapter.currentList.isEmpty())
+                }
+                if (customFolder != null) {
+                    setOnLongClickListener {
+                        showFolderMenu(customFolder)
+                        true
+                    }
+                }
             }
             group.addView(chip)
         }
 
         addChip(getString(R.string.all_docs), null)
         addChip(getString(R.string.uncategorized), -1L)
-        folders.forEach { folder -> addChip(folder.name, folder.id) }
+        folders.forEach { folder -> addChip(folder.name, folder.id, folder) }
+    }
+
+    private fun showFolderMenu(folder: FolderEntity) {
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setItems(arrayOf("Rename Folder", "Delete Folder")) { _, which ->
+                when (which) {
+                    0 -> promptRenameFolder(folder)
+                    1 -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            dao.deleteFolder(folder.id)
+                            withContext(Dispatchers.Main) {
+                                if (selectedFolderId.value == folder.id) {
+                                    selectedFolderId.value = null
+                                }
+                                Toast.makeText(this@MainActivity, "Folder deleted", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun promptRenameFolder(folder: FolderEntity) {
+        val input = EditText(this).apply { setText(folder.name) }
+        AlertDialog.Builder(this)
+            .setTitle("Rename Folder")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        dao.renameFolder(folder.id, name)
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun promptNewFolder() {
@@ -145,7 +258,11 @@ class MainActivity : AppCompatActivity() {
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     lifecycleScope.launch(Dispatchers.IO) {
-                        dao.insertFolder(FolderEntity(name = name))
+                        val newId = dao.insertFolder(FolderEntity(name = name))
+                        withContext(Dispatchers.Main) {
+                            selectedFolderId.value = newId
+                            Toast.makeText(this@MainActivity, "Folder \"$name\" created", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
@@ -157,14 +274,16 @@ class MainActivity : AppCompatActivity() {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, "Rename")
             menu.add(0, 2, 1, "Move to Folder")
-            menu.add(0, 3, 2, "Share PDF")
-            menu.add(0, 4, 3, "Delete")
+            menu.add(0, 3, 2, "Save PDF to Downloads")
+            menu.add(0, 4, 3, "Share PDF")
+            menu.add(0, 5, 4, "Delete")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> promptRename(doc)
                     2 -> promptMoveFolder(doc)
-                    3 -> quickSharePdf(doc)
-                    4 -> confirmDelete(doc)
+                    3 -> quickExportPdf(doc, saveToDevice = true)
+                    4 -> quickExportPdf(doc, saveToDevice = false)
+                    5 -> confirmDelete(doc)
                 }
                 true
             }
@@ -206,30 +325,50 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun quickSharePdf(doc: DocumentEntity) {
+    private fun quickExportPdf(doc: DocumentEntity, saveToDevice: Boolean) {
         lifecycleScope.launch {
+            val safeName = doc.title.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val outFile = withContext(Dispatchers.IO) {
                 val pages = dao.getPages(doc.id)
                 if (pages.isEmpty()) return@withContext null
-                val safeName = doc.title.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val target = File(app.storage.exportsDir, "${safeName}.pdf")
-                PdfExporter.exportPdf(pages, app.storage, dao, target)
+                PdfExporter.exportPdf(pages, app.storage, target)
             }
             if (outFile == null) {
                 Toast.makeText(this@MainActivity, "No pages to export", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
-            startActivity(
-                Intent.createChooser(
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "application/pdf"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                    "Share PDF"
+            if (saveToDevice) {
+                val savedUri = withContext(Dispatchers.IO) {
+                    DeviceSaveHelper.saveToDownloads(
+                        this@MainActivity,
+                        outFile,
+                        "${safeName}.pdf",
+                        "application/pdf"
+                    )
+                }
+                if (savedUri != null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Saved to Downloads/DocScanner/${safeName}.pdf",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Save failed", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
+                startActivity(
+                    Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        },
+                        "Share PDF"
+                    )
                 )
-            )
+            }
         }
     }
 

@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
@@ -35,7 +37,6 @@ import com.local.docscanner.vision.ScanMode
 import com.local.docscanner.vision.VisionEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -54,6 +55,7 @@ class CameraActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val shutterSound by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
 
     private val capturedPaths = ArrayList<String>()
     private val capturedQuads = ArrayList<String>()
@@ -61,6 +63,7 @@ class CameraActivity : AppCompatActivity() {
     private var lastStableQuad: NormalizedQuad? = null
     private var stableFrames = 0
     private var lastCaptureMs = 0L
+    private var isCapturing = false
     private var qrDialogShowing = false
     private val barcodeScanner by lazy { BarcodeScanning.getClient() }
 
@@ -85,6 +88,9 @@ class CameraActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         docId = intent.getLongExtra(EXTRA_DOC_ID, -1L)
+        scanMode = intent.getStringExtra(EXTRA_INITIAL_MODE)?.let {
+            runCatching { ScanMode.valueOf(it) }.getOrNull()
+        } ?: ScanMode.SINGLE
 
         binding.btnClose.setOnClickListener { finish() }
 
@@ -108,6 +114,9 @@ class CameraActivity : AppCompatActivity() {
 
         binding.btnShutter.setOnClickListener { capturePhoto() }
         binding.btnBatchDone.setOnClickListener { launchCropFlow() }
+        binding.ivLastCapture.setOnClickListener {
+            if (capturedPaths.isNotEmpty()) launchCropFlow()
+        }
         binding.btnImportGallery.setOnClickListener {
             pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
@@ -138,6 +147,7 @@ class CameraActivity : AppCompatActivity() {
             binding.quadOverlay.setScanMode(scanMode)
             capturedPaths.clear()
             capturedQuads.clear()
+            binding.ivLastCapture.setImageDrawable(null)
             updateModeBannerAndBatchButton()
         }
 
@@ -161,26 +171,58 @@ class CameraActivity : AppCompatActivity() {
                 } else {
                     "Step 2/2: Scan Back of ID Card"
                 }
-                binding.btnBatchDone.visibility = View.INVISIBLE
+                binding.batchActionGroup.visibility = if (capturedPaths.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+                binding.btnBatchDone.visibility = View.GONE
             }
             ScanMode.BOOK -> {
                 binding.tvModeBanner.visibility = View.VISIBLE
                 binding.tvModeBanner.text = "Align open book spine with center line"
-                binding.btnBatchDone.visibility = View.INVISIBLE
+                binding.batchActionGroup.visibility = View.INVISIBLE
             }
             ScanMode.BATCH -> {
                 binding.tvModeBanner.visibility = View.GONE
-                binding.btnBatchDone.visibility = if (capturedPaths.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+                binding.batchActionGroup.visibility = if (capturedPaths.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+                binding.btnBatchDone.visibility = View.VISIBLE
                 binding.btnBatchDone.text = "Next (${capturedPaths.size})"
             }
             ScanMode.QR -> {
                 binding.tvModeBanner.visibility = View.VISIBLE
                 binding.tvModeBanner.text = "Point camera at a QR code"
-                binding.btnBatchDone.visibility = View.INVISIBLE
+                binding.batchActionGroup.visibility = View.INVISIBLE
             }
             ScanMode.SINGLE -> {
                 binding.tvModeBanner.visibility = View.GONE
-                binding.btnBatchDone.visibility = View.INVISIBLE
+                binding.batchActionGroup.visibility = View.INVISIBLE
+            }
+        }
+    }
+
+    private fun playCaptureFeedback() {
+        binding.btnShutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
+        binding.flashOverlay.animate().cancel()
+        binding.flashOverlay.alpha = 0.75f
+        binding.flashOverlay.animate()
+            .alpha(0f)
+            .setDuration(150L)
+            .start()
+        binding.btnShutter.animate()
+            .scaleX(0.88f)
+            .scaleY(0.88f)
+            .setDuration(75L)
+            .withEndAction {
+                binding.btnShutter.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+            }
+            .start()
+    }
+
+    private fun updateLastCaptureThumb(path: String) {
+        lifecycleScope.launch {
+            val thumb = withContext(Dispatchers.IO) {
+                app.storage.decodeSampledBitmap(path, 160)
+            }
+            if (thumb != null) {
+                binding.ivLastCapture.setImageBitmap(thumb)
             }
         }
     }
@@ -258,7 +300,7 @@ class CameraActivity : AppCompatActivity() {
             val quad = VisionEngine.detectQuadFromLuma(yBytes, w, h, proxy.imageInfo.rotationDegrees)
             binding.quadOverlay.setQuad(quad)
 
-            if (autoCaptureEnabled && quad != null) {
+            if (autoCaptureEnabled && quad != null && !isCapturing) {
                 val prev = lastStableQuad
                 if (prev != null && quad.maxCornerDelta(prev) < 0.03f) {
                     stableFrames++
@@ -281,7 +323,9 @@ class CameraActivity : AppCompatActivity() {
 
     private fun capturePhoto() {
         val ic = imageCapture ?: return
-        if (scanMode == ScanMode.QR) return
+        if (scanMode == ScanMode.QR || isCapturing) return
+        isCapturing = true
+        playCaptureFeedback()
 
         val outFile = app.storage.newTempImageFile("cam")
         val outputOpts = ImageCapture.OutputFileOptions.Builder(outFile).build()
@@ -290,6 +334,7 @@ class CameraActivity : AppCompatActivity() {
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    isCapturing = false
                     capturedPaths.add(outFile.absolutePath)
                     val quadCsv = lastStableQuad?.toCsv() ?: ""
                     capturedQuads.add(quadCsv)
@@ -297,18 +342,25 @@ class CameraActivity : AppCompatActivity() {
                     when (scanMode) {
                         ScanMode.SINGLE, ScanMode.BOOK -> launchCropFlow()
                         ScanMode.ID_CARD -> {
+                            updateLastCaptureThumb(outFile.absolutePath)
                             if (capturedPaths.size >= 2) {
                                 launchCropFlow()
                             } else {
+                                Toast.makeText(this@CameraActivity, "Front captured — now scan back", Toast.LENGTH_SHORT).show()
                                 updateModeBannerAndBatchButton()
                             }
                         }
-                        ScanMode.BATCH -> updateModeBannerAndBatchButton()
+                        ScanMode.BATCH -> {
+                            updateLastCaptureThumb(outFile.absolutePath)
+                            Toast.makeText(this@CameraActivity, "Page ${capturedPaths.size} captured", Toast.LENGTH_SHORT).show()
+                            updateModeBannerAndBatchButton()
+                        }
                         ScanMode.QR -> Unit
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    isCapturing = false
                     Toast.makeText(this@CameraActivity, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -381,9 +433,11 @@ class CameraActivity : AppCompatActivity() {
         super.onDestroy()
         analysisExecutor.shutdown()
         barcodeScanner.close()
+        shutterSound.release()
     }
 
     companion object {
         const val EXTRA_DOC_ID = "extra_doc_id"
+        const val EXTRA_INITIAL_MODE = "extra_initial_mode"
     }
 }
